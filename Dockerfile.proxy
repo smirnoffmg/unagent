@@ -1,0 +1,5 @@
+FROM mitmproxy/mitmproxy:12.3.2
+
+COPY docker/proxy-entrypoint.sh /usr/local/bin/unagent-proxy-entrypoint.sh
+
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/unagent-proxy-entrypoint.sh"]

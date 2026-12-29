@@ -1,0 +1,73 @@
+services:
+  agent:
+    build:
+      context: .
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+        OPENCODE_VERSION: ${OPENCODE_VERSION:-latest}
+    working_dir: /workspace
+    environment:
+      HTTP_PROXY: http://proxy:8080
+      HTTPS_PROXY: http://proxy:8080
+      ALL_PROXY: http://proxy:8080
+      http_proxy: http://proxy:8080
+      https_proxy: http://proxy:8080
+      all_proxy: http://proxy:8080
+      NO_PROXY: localhost,127.0.0.1,::1,proxy
+      no_proxy: localhost,127.0.0.1,::1,proxy
+      NODE_EXTRA_CA_CERTS: /proxy-ca/mitmproxy-ca-cert.pem
+      SSL_CERT_FILE: /proxy-ca/mitmproxy-ca-cert.pem
+      CURL_CA_BUNDLE: /proxy-ca/mitmproxy-ca-cert.pem
+      REQUESTS_CA_BUNDLE: /proxy-ca/mitmproxy-ca-cert.pem
+      GIT_SSL_CAINFO: /proxy-ca/mitmproxy-ca-cert.pem
+    volumes:
+      - "${WORKSPACE:-.}:/workspace"
+      - agent_home:/home/node
+      - mitm_ca_public:/proxy-ca:ro
+    depends_on:
+      proxy:
+        condition: service_healthy
+    networks:
+      - isolated
+    stdin_open: true
+    tty: true
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.proxy
+    environment:
+      MITMWEB_PASSWORD: ${MITMWEB_PASSWORD:-}
+    volumes:
+      - mitm_proxy_state:/data
+      - mitm_ca_public:/public-ca
+      - ./logs:/logs
+    ports:
+      - "127.0.0.1:${PROXY_UI_PORT:-18081}:8081"
+    networks:
+      - isolated
+      - outbound
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /public-ca/mitmproxy-ca-cert.pem"]
+      interval: 1s
+      timeout: 1s
+      retries: 30
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  agent_home:
+  mitm_proxy_state:
+  mitm_ca_public:
+
+networks:
+  isolated:
+    internal: true
+  outbound:
