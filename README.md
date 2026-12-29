@@ -1,18 +1,52 @@
 # unagent
 
-Run Claude Code and OpenCode in Docker on macOS, with HTTPS inspection through
-mitmproxy. The agent container sees only the selected project directory and
-its own persistent home volume; it does not mount the host home directory or
-the Docker socket.
+Run **Claude Code** or **OpenCode** in Docker on macOS, with their HTTPS
+traffic routed through a local mitmproxy you can inspect.
 
-## Requirements
+> **Before you start:** the proxy decrypts HTTPS. Prompts, source code, cookies,
+> authorization headers, and API tokens may appear in the mitmweb UI and saved
+> capture files. Use this only if you are comfortable inspecting and storing
+> that data locally.
 
-- Docker Desktop
-- An Anthropic account or API access for Claude Code
+## What you get
 
-## Build and start
+- An isolated agent container with Claude Code and OpenCode installed.
+- A read-write mount of the project you choose; your host home directory and
+  Docker socket are **not** mounted.
+- A local web UI for inspecting HTTP(S) flows.
+- Persistent Docker volumes for agent sign-ins, settings, and sessions.
 
-From this directory:
+```mermaid
+flowchart LR
+  subgraph host["Your Mac"]
+    project["Selected project"]
+    browser["Your browser"]
+    logs["./logs/*.mitm"]
+  end
+  subgraph docker["Docker Compose"]
+    subgraph isolated["Internal network"]
+      agent["Agent container<br/>Claude Code · OpenCode"]
+      proxy["mitmproxy"]
+      ui["mitmweb UI"]
+    end
+    home[("agent_home<br/>sign-ins · settings · sessions")]
+  end
+  api["Anthropic and other APIs"]
+  project <-->|"read / write"| agent
+  agent -->|"HTTP(S)"| proxy
+  proxy -->|"outbound"| api
+  proxy -->|"decrypted flows"| logs
+  proxy --- ui
+  browser -->|"127.0.0.1:18081"| ui
+  home --- agent
+```
+
+## Quick start
+
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) and
+an Anthropic account or API access for Claude Code.
+
+From this directory, build the images and start the agent:
 
 ```sh
 docker compose build
@@ -23,40 +57,41 @@ The shell opens in `/workspace`. Start either tool:
 
 ```sh
 claude
+```
+
+or:
+
+```sh
 opencode
 ```
 
-Sign in to Claude Code on first run. In OpenCode, use `/connect` and select
-Anthropic. Both tools keep their login state and local session/config data in
-the Docker volume `agent_home`, not in the project directory.
+On first use, sign in to Claude Code. In OpenCode, run `/connect` and choose
+Anthropic. Sign-in state and local settings are saved in the `agent_home`
+Docker volume, not in your project.
 
-Open the mitmproxy web UI at
-[http://127.0.0.1:18081](http://127.0.0.1:18081). Override the host port with
-`PROXY_UI_PORT` if needed.
-The one-time access token is printed in the proxy logs:
+## Inspect HTTPS traffic
+
+Open [http://127.0.0.1:18081](http://127.0.0.1:18081). The UI password is
+printed when the proxy starts; retrieve it with:
 
 ```sh
 docker compose logs proxy
 ```
 
-The UI listens on host loopback only. Decrypted flows stay in memory while
-mitmproxy runs and are also automatically saved as daily `.mitm` flow files
-under `logs/`. The directory is excluded from Git and Docker build context,
-and files are created with owner-only permissions. There is no automatic
-retention cleanup, so the files accumulate until you remove them. Stop the
-containers with `docker compose down`; named volumes and saved flow files are
-preserved.
+The UI is bound to host loopback. The agent can reach external services only
+through mitmproxy; clients that ignore proxy settings cannot bypass it. The
+proxy CA is trusted inside the container, not installed on macOS.
 
-To follow proxy process logs:
+### Sensitive data and captures
 
-```sh
-docker compose logs -f proxy
-```
+The proxy can show decrypted request and response contents, including prompts,
+project context, source code, cookies, authorization headers, and API tokens.
+Treat the UI password and `logs/` as sensitive. Captures are saved as daily
+`.mitm` files, created with owner-only permissions, and are excluded from Git
+and the Docker build context. They are **not** automatically deleted.
 
-These are separate from the captured HTTP(S) traffic shown in mitmweb and
-saved under `logs/`.
-
-To print a saved capture in detail (replace the date with the file you want):
+See the captured flows in mitmweb, or print a saved capture in detail (replace
+the date with the file you want):
 
 ```sh
 docker compose exec proxy mitmdump -n \
@@ -64,101 +99,67 @@ docker compose exec proxy mitmdump -n \
   --set flow_detail=4
 ```
 
-To work on another local project, pass its absolute path:
+Proxy process logs are separate from captured traffic:
+
+```sh
+docker compose logs -f proxy
+```
+
+## Use a different project
+
+Pass the project's absolute path. Docker Desktop must be allowed to share it.
+The selected directory is mounted read-write, so either agent can change its
+files.
 
 ```sh
 WORKSPACE="$HOME/path/to/project" docker compose run --rm agent
 ```
 
-Docker Desktop must be allowed to share that path. The selected project is
-mounted read-write, so either agent can modify its files.
+## Stop and retain data
 
-## Traffic inspection
+Stop the containers with:
 
-The agent joins only an internal Docker network and is configured to send
-HTTP(S) through mitmproxy. The proxy alone also joins an outbound network, so
-the agent cannot bypass it with direct external connections. A generated
-mitmproxy CA is trusted inside the agent container to decrypt HTTPS. Its
-private key remains in the proxy's Docker volume and is not mounted into the
-agent.
-
-This makes request and response contents visible, including prompts, source
-code, authorization headers, cookies, and API tokens. Treat the mitmweb UI
-and its access token as sensitive. The saved flow files contain the same
-decrypted content, so protect and delete them deliberately. The CA is trusted
-only inside this container, not installed on macOS.
-
-Clients that ignore proxy environment variables will fail to reach external
-services rather than bypass inspection. DNS lookups are handled by Docker and
-are not shown as HTTP flows.
-
-### Architecture
-
-```mermaid
-flowchart LR
-  subgraph host["macOS host"]
-    project["Project directory<br/>WORKSPACE bind mount"]
-    ui["mitmweb UI<br/>127.0.0.1:18081"]
-    captures["logs/*.mitm<br/>daily, owner-only"]
-  end
-
-  subgraph docker["Docker Compose"]
-    subgraph isolated["Internal network — no direct egress"]
-      agent["Agent container<br/>Claude Code + OpenCode<br/>non-root"]
-      proxy["mitmproxy<br/>HTTP(S) + TLS inspection"]
-    end
-    outbound["Outbound network"]
-    home[("agent_home<br/>auth, config, sessions")]
-    ca_private[("mitm_proxy_state<br/>private CA key")]
-    ca_public[("mitm_ca_public<br/>public CA cert")]
-  end
-
-  apis["Anthropic and other HTTPS APIs"]
-
-  project -->|read/write mount| agent
-  agent -->|HTTP_PROXY / HTTPS_PROXY| proxy
-  agent --- home
-  proxy --- ca_private
-  proxy -->|exports public cert| ca_public
-  ca_public -->|read-only mount| agent
-  proxy --> outbound --> apis
-  proxy -->|saved decrypted flows| captures
-  proxy -->|loopback port| ui
+```sh
+docker compose down
 ```
 
-## Prompt cache
+This preserves named Docker volumes and saved files under `logs/`. Captures
+remain until you remove them deliberately.
 
-On first container start, these project templates are copied into the
-persistent home volume as global settings, so they apply even when `WORKSPACE`
-points at a different project:
+## Isolation at a glance
 
-- `.claude/settings.json`
-- `.opencode/opencode.json`
+| Area | Behavior |
+| --- | --- |
+| Agent network | Internal Docker network; outbound HTTP(S) goes through mitmproxy |
+| Project files | Only the selected project is mounted, read-write |
+| Host files | Host home directory and Docker socket are not mounted |
+| Agent user | Unprivileged `node` user; Linux capabilities dropped; `no-new-privileges` enabled |
+| Proxy UI | Published on `127.0.0.1:18081` by default; change the host port with `PROXY_UI_PORT` |
+| Captures | Decrypted flows saved in `logs/`; no automatic retention cleanup |
 
-Cache warming is left off to avoid sending periodic requests. A one-hour TTL
-can be configured when useful, but Anthropic bills cache writes at a higher
-rate for that lifetime. Claude Code's `promptCacheTtl` setting requires
-Claude Code v2.1.242 or later.
+This setup limits the agent container's access to the host, but it does not
+keep prompts or project context on your machine: those still go to the
+services you use, through the local proxy. DNS lookups are handled by Docker
+and do not appear as HTTP flows.
 
-## Isolation notes
+## Settings and reproducible builds
 
-- The container runs as the unprivileged `node` user, drops Linux
-  capabilities, and has `no-new-privileges`.
-- Only the selected project and the container's named home volume are mounted.
-- The proxy UI is published only on `127.0.0.1:18081`; the proxy port and
-  Docker socket are not exposed to the host.
-- Prompts and project context sent to Claude still leave the machine after
-  passing through the local proxy.
-- The default image build installs the latest CLI releases. For reproducible
-  builds, pass package versions as build arguments:
+On first start, project templates are copied into the persistent home volume
+as global Claude Code and OpenCode settings. They apply even when `WORKSPACE`
+points to another project. The templates set a five-minute prompt-cache TTL;
+cache warming is not enabled. Claude Code's
+`promptCacheTtl` setting requires Claude Code v2.1.242 or later.
 
-  ```sh
-  docker compose build \
-    --build-arg CLAUDE_CODE_VERSION=VERSION \
-    --build-arg OPENCODE_VERSION=VERSION
-  ```
+The default image build installs the latest CLI releases. To pin versions for
+a more reproducible build, pass package versions as build arguments:
 
-References:
+```sh
+docker compose build \
+  --build-arg CLAUDE_CODE_VERSION=VERSION \
+  --build-arg OPENCODE_VERSION=VERSION
+```
+
+## References
 
 - [Claude Code installation](https://code.claude.com/docs/en/setup)
 - [Claude Code prompt caching](https://code.claude.com/docs/en/prompt-caching)
