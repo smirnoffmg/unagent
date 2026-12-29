@@ -2,4 +2,6 @@ FROM mitmproxy/mitmproxy:12.3.2
 
 COPY docker/proxy-entrypoint.sh /usr/local/bin/unagent-proxy-entrypoint.sh
 
+COPY docker/guarded_mitmweb.py /usr/local/lib/unagent/guarded_mitmweb.py
+
 ENTRYPOINT ["/bin/sh", "/usr/local/bin/unagent-proxy-entrypoint.sh"]

@@ -13,6 +13,7 @@ services:
       http_proxy: http://proxy:8080
       https_proxy: http://proxy:8080
       all_proxy: http://proxy:8080
+      UNAGENT_WORKSPACE: ${WORKSPACE:-}
       NO_PROXY: localhost,127.0.0.1,::1,proxy
       no_proxy: localhost,127.0.0.1,::1,proxy
       NODE_EXTRA_CA_CERTS: /proxy-ca/mitmproxy-ca-cert.pem
@@ -21,7 +22,7 @@ services:
       REQUESTS_CA_BUNDLE: /proxy-ca/mitmproxy-ca-cert.pem
       GIT_SSL_CAINFO: /proxy-ca/mitmproxy-ca-cert.pem
     volumes:
-      - "${WORKSPACE:-.}:/workspace"
+      - "${WORKSPACE:-empty_workspace}:/workspace"
       - agent_home:/home/node
       - mitm_ca_public:/proxy-ca:ro
     depends_on:
@@ -46,7 +47,7 @@ services:
     volumes:
       - mitm_proxy_state:/data
       - mitm_ca_public:/public-ca
-      - ./logs:/logs
+      - proxy_logs:/logs
     ports:
       - "127.0.0.1:${PROXY_UI_PORT:-18081}:8081"
     networks:
@@ -66,6 +67,8 @@ volumes:
   agent_home:
   mitm_proxy_state:
   mitm_ca_public:
+  proxy_logs:
+  empty_workspace:
 
 networks:
   isolated:

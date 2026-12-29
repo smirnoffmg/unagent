@@ -21,7 +21,6 @@ flowchart LR
   subgraph host["Your Mac"]
     project["Selected project"]
     browser["Your browser"]
-    logs["./logs/*.mitm"]
   end
   subgraph docker["Docker Compose"]
     subgraph isolated["Internal network"]
@@ -30,6 +29,7 @@ flowchart LR
       ui["mitmweb UI"]
     end
     home[("agent_home<br/>sign-ins · settings · sessions")]
+    logs[("proxy_logs<br/>*.mitm")]
   end
   api["Anthropic and other APIs"]
   project <-->|"read / write"| agent
@@ -46,12 +46,17 @@ flowchart LR
 You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) and
 an Anthropic account or API access for Claude Code.
 
-From this directory, build the images and start the agent:
+From this directory, build the images and start the agent on your project:
 
 ```sh
 docker compose build
-docker compose run --rm agent
+./unagent.sh /path/to/project
 ```
+
+The project must be outside this repository and must not contain it: otherwise
+the agent could rewrite its own sandbox. Docker Desktop must be allowed to
+share the directory. It is mounted read-write, so either agent can change its
+files.
 
 The shell opens in `/workspace`. Start either tool:
 
@@ -80,15 +85,22 @@ docker compose logs proxy
 
 The UI is bound to host loopback. The agent can reach external services only
 through mitmproxy; clients that ignore proxy settings cannot bypass it. The
+proxy connects only to public IP addresses, so your Mac's local services and
+your LAN are not reachable through it. The
 proxy CA is trusted inside the container, not installed on macOS.
 
 ### Sensitive data and captures
 
 The proxy can show decrypted request and response contents, including prompts,
 project context, source code, cookies, authorization headers, and API tokens.
-Treat the UI password and `logs/` as sensitive. Captures are saved as daily
-`.mitm` files, created with owner-only permissions, and are excluded from Git
-and the Docker build context. They are **not** automatically deleted.
+Treat the UI password and captures as sensitive. Captures are saved as daily
+`.mitm` files in the `proxy_logs` Docker volume, which the agent container does
+not mount. They are **not** automatically deleted. To copy them to your Mac
+(into a directory outside any project you give the agent):
+
+```sh
+docker compose cp proxy:/logs "$HOME/unagent-captures"
+```
 
 See the captured flows in mitmweb, or print a saved capture in detail (replace
 the date with the file you want):
@@ -105,16 +117,6 @@ Proxy process logs are separate from captured traffic:
 docker compose logs -f proxy
 ```
 
-## Use a different project
-
-Pass the project's absolute path. Docker Desktop must be allowed to share it.
-The selected directory is mounted read-write, so either agent can change its
-files.
-
-```sh
-WORKSPACE="$HOME/path/to/project" docker compose run --rm agent
-```
-
 ## Stop and retain data
 
 Stop the containers with:
@@ -123,21 +125,24 @@ Stop the containers with:
 docker compose down
 ```
 
-This preserves named Docker volumes and saved files under `logs/`. Captures
-remain until you remove them deliberately.
+This preserves named Docker volumes, including captures. `docker compose down -v`
+deletes them, together with agent sign-ins.
 
 ## Isolation at a glance
 
 | Area | Behavior |
 | --- | --- |
 | Agent network | Internal Docker network; outbound HTTP(S) goes through mitmproxy |
-| Project files | Only the selected project is mounted, read-write |
+| Project files | Only the selected project is mounted, read-write; `unagent.sh` refuses one that overlaps this repository |
+| Host and LAN services | The proxy refuses non-public destination addresses |
 | Host files | Host home directory and Docker socket are not mounted |
 | Agent user | Unprivileged `node` user; Linux capabilities dropped; `no-new-privileges` enabled |
 | Proxy UI | Published on `127.0.0.1:18081` by default; change the host port with `PROXY_UI_PORT` |
-| Captures | Decrypted flows saved in `logs/`; no automatic retention cleanup |
+| Captures | Decrypted flows in the `proxy_logs` volume, not mounted into the agent; no automatic retention cleanup |
 
-This setup limits the agent container's access to the host, but it does not
+This setup limits the agent container's access to the host, but the mounted
+project stays writable, including files your Mac may later execute, such as
+`.git/hooks` or build scripts. It also does not
 keep prompts or project context on your machine: those still go to the
 services you use, through the local proxy. DNS lookups are handled by Docker
 and do not appear as HTTP flows.
@@ -145,8 +150,7 @@ and do not appear as HTTP flows.
 ## Settings and reproducible builds
 
 On first start, project templates are copied into the persistent home volume
-as global Claude Code and OpenCode settings. They apply even when `WORKSPACE`
-points to another project. The templates set a five-minute prompt-cache TTL;
+as global Claude Code and OpenCode settings. They apply to every project. The templates set a five-minute prompt-cache TTL;
 cache warming is not enabled. Claude Code's
 `promptCacheTtl` setting requires Claude Code v2.1.242 or later.
 

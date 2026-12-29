@@ -9,7 +9,7 @@ if [ -z "${MITMWEB_PASSWORD:-}" ]; then
   printf 'mitmweb UI password: %s\n' "$web_password"
 fi
 
-mitmweb --mode regular \
+python /usr/local/lib/unagent/guarded_mitmweb.py --mode regular \
   --set confdir=/data \
   --set listen_host=0.0.0.0 \
   --set listen_port=8080 \
